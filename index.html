@@ -155,11 +155,11 @@ section:before{content:"";position:absolute;inset:0;z-index:-1;background:linear
 <div id="canvas-stage" aria-hidden="true">
   <div id="frame-fallback">
     <div class="fallback-art"></div><div class="fallback-core"></div>
-    <div class="fallback-copy">SECURE<span>THE DIGITAL</span><em>FRONTIER.</em><span>SCROLL-DRIVEN FRAME BACKGROUND · ADD YOUR 241 IMAGES TO ACTIVATE</span></div>
+    <div class="fallback-copy">SECURE<span>THE DIGITAL</span><em>FRONTIER.</em><span>SCROLL-DRIVEN FRAME BACKGROUND · ADD YOUR 239 IMAGES TO ACTIVATE</span></div>
   </div>
   <canvas id="frame-canvas"></canvas>
 </div>
-<div id="frame-status">FRAME 001 / 241</div>
+<div id="frame-status">FRAME 001 / 239</div>
 <nav class="site-nav" aria-label="Main navigation">
   <a href="#hero" class="active">HOME</a><a href="#about">ABOUT</a><a href="#services">SERVICES</a><a href="#projects">PROJECTS</a><a href="#skills">SKILLS</a><a href="#journey">JOURNEY</a><a href="#contact">CONTACT</a>
 </nav>
@@ -393,125 +393,298 @@ section:before{content:"";position:absolute;inset:0;z-index:-1;background:linear
 <script>
 (() => {
   "use strict";
-  const FRAME_COUNT = 241;
-  const FRAME_PATH = (index) => `frames/img_${String(index).padStart(5, "0")}.png`;
+
+  const FRAME_COUNT = 239;
+  const FRAME_PATH = (index) => `frames/img_${String(Math.max(1, Math.min(FRAME_COUNT, Math.round(index)))).padStart(5, "0")}.png`;
+
   const canvas = document.getElementById("frame-canvas");
+  if (!canvas) return;
   const ctx = canvas.getContext("2d", { alpha: true });
   const fallback = document.getElementById("frame-fallback");
   const status = document.getElementById("frame-status");
   const progress = document.getElementById("scroll-progress");
-  const images = new Array(FRAME_COUNT + 1);
-  let currentFrame = 1, loadedCount = 0, failedCount = 0, lastDrawn = 0, ticking = false;
-  let canvasW = 0, canvasH = 0, dpr = Math.min(window.devicePixelRatio || 1, 2);
 
-  function resizeCanvas() {
-    dpr = Math.min(window.devicePixelRatio || 1, 2);
-    canvasW = window.innerWidth;
-    canvasH = window.innerHeight;
-    canvas.width = Math.round(canvasW * dpr);
-    canvas.height = Math.round(canvasH * dpr);
-    canvas.style.width = canvasW + "px";
-    canvas.style.height = canvasH + "px";
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawFrame(currentFrame);
+  const images = new Array(FRAME_COUNT + 1);
+  const loadingStatus = new Uint8Array(FRAME_COUNT + 1); // 0: unrequested, 1: loading, 2: loaded, 3: failed
+  let currentFrame = 1;
+  let targetFrame = 1;
+  let lastDrawn = 0;
+  let loadedCount = 0;
+  let failedCount = 0;
+  let canvasW = 0;
+  let canvasH = 0;
+  let dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let scrollTicking = false;
+  let drawPending = false;
+
+  // Accessibility reduced motion preference
+  const motionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let prefersReducedMotion = motionQuery.matches;
+  if (motionQuery.addEventListener) {
+    motionQuery.addEventListener("change", (e) => {
+      prefersReducedMotion = e.matches;
+      if (prefersReducedMotion) {
+        requestFrameDraw(1);
+      } else {
+        requestScrollUpdate();
+      }
+    });
+  }
+
+  // Find nearest loaded frame for instant display without waiting for network
+  function findBestAvailableFrame(index) {
+    const clamped = Math.max(1, Math.min(FRAME_COUNT, index));
+    if (loadingStatus[clamped] === 2 && images[clamped] && images[clamped].naturalWidth > 0) {
+      return clamped;
+    }
+    for (let offset = 1; offset < FRAME_COUNT; offset++) {
+      const down = clamped - offset;
+      const up = clamped + offset;
+      if (down >= 1 && loadingStatus[down] === 2 && images[down] && images[down].naturalWidth > 0) {
+        return down;
+      }
+      if (up <= FRAME_COUNT && loadingStatus[up] === 2 && images[up] && images[up].naturalWidth > 0) {
+        return up;
+      }
+    }
+    return (lastDrawn >= 1 && loadingStatus[lastDrawn] === 2 && images[lastDrawn] && images[lastDrawn].naturalWidth > 0) ? lastDrawn : 0;
   }
 
   function drawFrame(index) {
+    drawPending = false;
     currentFrame = Math.max(1, Math.min(FRAME_COUNT, index));
-    const img = images[currentFrame];
-    ctx.clearRect(0, 0, canvasW, canvasH);
-    if (img && img.complete && img.naturalWidth > 0) {
+    const frameToDraw = findBestAvailableFrame(currentFrame);
+
+    if (frameToDraw > 0) {
+      const img = images[frameToDraw];
+      ctx.clearRect(0, 0, canvasW, canvasH);
       const scale = Math.min(canvasW / img.naturalWidth, canvasH / img.naturalHeight);
       const w = img.naturalWidth * scale;
       const h = img.naturalHeight * scale;
       ctx.drawImage(img, (canvasW - w) / 2, (canvasH - h) / 2, w, h);
-      fallback.style.display = "none";
-      lastDrawn = currentFrame;
+      if (fallback) fallback.style.display = "none";
+      lastDrawn = frameToDraw;
     } else {
-      const prior = images[lastDrawn];
-      if (prior && prior.complete && prior.naturalWidth > 0) {
-        const scale = Math.min(canvasW / prior.naturalWidth, canvasH / prior.naturalHeight);
-        const w = prior.naturalWidth * scale, h = prior.naturalHeight * scale;
-        ctx.drawImage(prior, (canvasW - w) / 2, (canvasH - h) / 2, w, h);
-        fallback.style.display = "none";
-      } else if (loadedCount === 0 && failedCount < FRAME_COUNT) {
-        fallback.style.display = "grid";
+      if (loadedCount === 0 && failedCount >= FRAME_COUNT) {
+        if (fallback) fallback.style.display = "grid";
       }
     }
-    status.textContent = `FRAME ${String(currentFrame).padStart(3, "0")} / ${FRAME_COUNT}`;
+
+    if (status) {
+      status.textContent = `FRAME ${String(currentFrame).padStart(3, "0")} / ${FRAME_COUNT}`;
+    }
   }
 
-  function preloadFrame(index) {
-    if (index < 1 || index > FRAME_COUNT || images[index]) return;
+  function requestFrameDraw(index) {
+    targetFrame = Math.max(1, Math.min(FRAME_COUNT, index));
+    if (!drawPending) {
+      drawPending = true;
+      requestAnimationFrame(() => drawFrame(targetFrame));
+    }
+  }
+
+  // Concurrency-controlled prioritized loader
+  const MAX_CONCURRENT_DOWNLOADS = 4;
+  let activeDownloads = 0;
+  const loadQueue = [];
+
+  function processQueue() {
+    while (activeDownloads < MAX_CONCURRENT_DOWNLOADS && loadQueue.length > 0) {
+      // Sort queue so items closest to targetFrame are processed first
+      loadQueue.sort((a, b) => Math.abs(a - targetFrame) - Math.abs(b - targetFrame));
+      const nextIndex = loadQueue.shift();
+      if (!nextIndex || loadingStatus[nextIndex] !== 0) continue;
+      startLoadingFrame(nextIndex);
+    }
+  }
+
+  function enqueueFrame(index, highPriority = false) {
+    if (index < 1 || index > FRAME_COUNT || loadingStatus[index] !== 0) return;
+    if (highPriority) {
+      loadQueue.unshift(index);
+    } else {
+      loadQueue.push(index);
+    }
+    processQueue();
+  }
+
+  function startLoadingFrame(index) {
+    loadingStatus[index] = 1;
+    activeDownloads++;
     const img = new Image();
     images[index] = img;
     img.decoding = "async";
+
     img.onload = () => {
+      loadingStatus[index] = 2;
       loadedCount++;
-      if (index === currentFrame) drawFrame(currentFrame);
-      if (loadedCount > 0) fallback.style.display = "none";
-    };
-    img.onerror = () => {
-      failedCount++;
-      if (index === currentFrame && loadedCount === 0) {
-        fallback.style.display = "grid";
-        fallback.innerHTML = `<div class="fallback-art"></div><div class="fallback-core"></div><div class="fallback-copy">SECURE<span>THE DIGITAL</span><em>FRONTIER.</em><span>ANIMATED BACKGROUND PREVIEW · CHECK THAT FRAMES 1–241 EXIST</span></div>`;
+      activeDownloads--;
+      if (fallback) fallback.style.display = "none";
+
+      // If this newly arrived frame is closer to targetFrame than lastDrawn, redraw!
+      const lastDist = lastDrawn > 0 ? Math.abs(lastDrawn - targetFrame) : 9999;
+      const newDist = Math.abs(index - targetFrame);
+      if (newDist <= lastDist || lastDrawn === 0) {
+        requestFrameDraw(targetFrame);
       }
+      processQueue();
     };
+
+    img.onerror = () => {
+      loadingStatus[index] = 3;
+      failedCount++;
+      activeDownloads--;
+      if (loadedCount === 0 && failedCount >= FRAME_COUNT) {
+        if (fallback) fallback.style.display = "grid";
+      }
+      processQueue();
+    };
+
     img.src = FRAME_PATH(index);
   }
 
-  function updateFromScroll() {
-    ticking = false;
-    const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
-    const ratio = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-    progress.style.width = (ratio * 100) + "%";
-    const nextFrame = Math.min(FRAME_COUNT, Math.max(1, Math.round(ratio * (FRAME_COUNT - 1)) + 1));
-    if (nextFrame !== currentFrame) {
-      preloadFrame(nextFrame);
-      preloadFrame(nextFrame - 1);
-      preloadFrame(nextFrame + 1);
-      drawFrame(nextFrame);
+  function resizeCanvas(force = false) {
+    const newW = window.innerWidth;
+    const newH = window.innerHeight;
+    const dprVal = Math.min(window.devicePixelRatio || 1, 2);
+
+    const widthChanged = Math.abs(newW - canvasW) > 1;
+    const heightSignificant = Math.abs(newH - canvasH) > 120;
+    const dprChanged = Math.abs(dprVal - dpr) > 0.05;
+
+    if (force || widthChanged || heightSignificant || dprChanged || canvasW === 0 || canvasH === 0) {
+      canvasW = newW;
+      canvasH = newH;
+      dpr = dprVal;
+      canvas.width = Math.round(canvasW * dpr);
+      canvas.height = Math.round(canvasH * dpr);
+      canvas.style.width = canvasW + "px";
+      canvas.style.height = canvasH + "px";
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      drawFrame(targetFrame);
     }
   }
 
+  function updateFromScroll() {
+    scrollTicking = false;
+    const docHeight = Math.max(
+      document.body.scrollHeight, document.documentElement.scrollHeight,
+      document.body.offsetHeight, document.documentElement.offsetHeight,
+      document.body.clientHeight, document.documentElement.clientHeight
+    );
+    const maxScroll = Math.max(1, docHeight - window.innerHeight);
+    const scrollY = Math.max(0, Math.min(window.scrollY || window.pageYOffset || 0, maxScroll));
+    const ratio = Math.min(1, Math.max(0, scrollY / maxScroll));
+
+    if (progress) {
+      progress.style.width = (ratio * 100) + "%";
+    }
+
+    if (prefersReducedMotion) {
+      requestFrameDraw(1);
+      return;
+    }
+
+    const nextFrame = Math.min(FRAME_COUNT, Math.max(1, Math.round(ratio * (FRAME_COUNT - 1)) + 1));
+    targetFrame = nextFrame;
+
+    // Prioritize target frame and immediate neighbors
+    enqueueFrame(nextFrame, true);
+    enqueueFrame(nextFrame - 1, true);
+    enqueueFrame(nextFrame + 1, true);
+    enqueueFrame(nextFrame - 2, false);
+    enqueueFrame(nextFrame + 2, false);
+
+    requestFrameDraw(nextFrame);
+  }
+
   function requestScrollUpdate() {
-    if (!ticking) {
-      ticking = true;
+    if (!scrollTicking) {
+      scrollTicking = true;
       requestAnimationFrame(updateFromScroll);
     }
   }
 
-  for (let i = 1; i <= 8; i++) preloadFrame(i);
-  resizeCanvas();
-  window.addEventListener("resize", resizeCanvas, { passive: true });
-  window.addEventListener("scroll", requestScrollUpdate, { passive: true });
-  window.addEventListener("load", requestScrollUpdate);
+  // 1. Immediately load frame 1 (Hero Portrait)
+  enqueueFrame(1, true);
+  for (let i = 2; i <= 6; i++) enqueueFrame(i, false);
 
+  // 2. Preload milestone keyframes across scroll range in the background
+  // Spacing every 12 frames gives ~20 keyframes spanning the entire site
+  for (let k = 12; k <= FRAME_COUNT; k += 12) {
+    enqueueFrame(k, false);
+  }
+
+  resizeCanvas(true);
+
+  // Event listeners with passive flag for smooth scrolling
+  window.addEventListener("resize", () => resizeCanvas(false), { passive: true });
+  window.addEventListener("scroll", requestScrollUpdate, { passive: true });
+  window.addEventListener("load", () => {
+    resizeCanvas(true);
+    requestScrollUpdate();
+  });
+
+  // Mobile orientation recovery
+  const onOrientation = () => {
+    setTimeout(() => {
+      resizeCanvas(true);
+      updateFromScroll();
+    }, 120);
+  };
+  window.addEventListener("orientationchange", onOrientation, { passive: true });
+  if (screen && screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener("change", onOrientation);
+  }
+
+  // Tab switching and visibility recovery
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      resizeCanvas(true);
+      updateFromScroll();
+    }
+  });
+  window.addEventListener("pageshow", () => {
+    resizeCanvas(true);
+    updateFromScroll();
+  });
+  window.addEventListener("focus", () => {
+    if (document.visibilityState === "visible") {
+      requestScrollUpdate();
+    }
+  });
+
+  // Active section observer & reveal animation
   const navLinks = [...document.querySelectorAll(".site-nav a")];
   const sections = [...document.querySelectorAll("main section")];
   if ("IntersectionObserver" in window) {
-    const observer = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
+    const observer = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
         if (entry.isIntersecting) {
-          navLinks.forEach(link => link.classList.toggle("active", link.getAttribute("href") === "#" + entry.target.id));
+          const id = entry.target.id;
+          navLinks.forEach((link) => {
+            link.classList.toggle("active", link.getAttribute("href") === "#" + id);
+          });
         }
       });
     }, { rootMargin: "-35% 0px -45% 0px", threshold: 0 });
-    sections.forEach(section => observer.observe(section));
-    const revealObserver = new IntersectionObserver(entries => {
-      entries.forEach(entry => {
+    sections.forEach((section) => observer.observe(section));
+
+    const revealObserver = new IntersectionObserver((entries) => {
+      entries.forEach((entry) => {
         if (entry.isIntersecting) {
           entry.target.classList.add("visible");
           revealObserver.unobserve(entry.target);
         }
       });
     }, { threshold: 0.12 });
-    document.querySelectorAll(".reveal").forEach(el => revealObserver.observe(el));
+    document.querySelectorAll(".reveal").forEach((el) => revealObserver.observe(el));
   } else {
-    document.querySelectorAll(".reveal").forEach(el => el.classList.add("visible"));
+    document.querySelectorAll(".reveal").forEach((el) => el.classList.add("visible"));
   }
-  document.getElementById("year").textContent = new Date().getFullYear();
+
+  const yrEl = document.getElementById("year");
+  if (yrEl) yrEl.textContent = new Date().getFullYear();
 })();
 </script>
 </body>
